@@ -6,7 +6,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { boardIssue, buildRadar, dataScript, ledgerCsv, parseSnapshot } from './lib/model.ts';
+import { boardIssue, buildRadar, CANONICAL_TEXT, dataScript, ledgerCsv, parseSnapshot } from './lib/model.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -37,7 +37,8 @@ if (issue !== null) {
 mkdirSync(out, { recursive: true });
 writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows: board })}\n`);
 writeFileSync(join(out, 'data.js'), dataScript(radar));
-writeFileSync(join(out, 'ledger-758.csv'), ledgerCsv(snapshot, board));
+writeFileSync(join(out, 'ledger-758.csv'), ledgerCsv(snapshot, radar.rows));
+writeFileSync(join(out, 'canonical-gate.txt'), CANONICAL_TEXT);
 
 function copyFiles(from: string, to: string): string[] {
   if (!existsSync(from)) return [];
@@ -70,9 +71,13 @@ writeFileSync(
   }),
 );
 
+const vc = radar.kpis.verdictCounts;
 process.stdout.write(
   `break-even radar: ${snapshot.protocols.length} protocols, watchlist ${radar.kpis.watchlistCovered}/${snapshot.watchlist.length}, ` +
-    `${board.length} board rows (${radar.kpis.farmCount} FARM, ${radar.kpis.marginalCount} MARGINAL, ${radar.kpis.skipCount} SKIP), ` +
-    `peers ${radar.model.peers}, LOO median miss x${radar.model.looMedianMiss}\n` +
-    `wrote board.json, data.js, ledger-758.csv, dashboard (${dash.length} files), screenshots (${shots.length}), dossier.json to ${out}\n`,
+    `${board.length} board rows (${vc['FARM-kondisional']} FARM-kondisional, ${vc['WATCH']} WATCH, ${vc['SKIP']} SKIP, ` +
+    `${vc['MUSTAHIL']} MUSTAHIL, ${vc['SKIP-beralasan']} SKIP-beralasan; headline $5,000 at 10% allocation), ` +
+    `peers ${radar.model.peers}, LOO median miss x${radar.model.looMedianMiss}, ` +
+    `jackknife+ peer coverage ${radar.model.conformal.coveragePct}%, LOCO coverage ${radar.model.loco.coveragePct}%, ` +
+    `bootstrap ${radar.model.bootstrap.validIterations} valid (${radar.model.bootstrap.singularDiscarded} singular discarded)\n` +
+    `wrote board.json, data.js, ledger-758.csv, canonical-gate.txt, dashboard (${dash.length} files), screenshots (${shots.length}), dossier.json to ${out}\n`,
 );

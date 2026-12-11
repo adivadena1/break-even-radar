@@ -1,7 +1,15 @@
 // Break-even Radar dashboard. Reads window.RADAR (data.js, written by
 // main.ts beside dashboard/) and renders the cover evidence, the ranked
-// board, a per-protocol detail panel and the farm filter. No network:
+// board, a per-protocol detail panel and the verdict filter. No network:
 // every number on screen comes from the sealed snapshot via the model.
+//
+// Canonical regime (pre-registration seq 10590 + 3 errata): headline cost
+// C = fixed fee + carry x principal; principal is assumed recoverable in
+// full and sits OUTSIDE C. Loss of principal, depeg, lockup and
+// impermanent loss are not modelled. FDV headline is the lower bound of
+// an 80% two-sided jackknife+ interval. Verdicts follow the canonical
+// s_pool precedence; rank ranges are a non-stratified bootstrap
+// sensitivity, not a coverage guarantee.
 (function () {
   'use strict';
   var D = window.RADAR;
@@ -11,9 +19,9 @@
     tab: 'board', sort: 'rank', dir: 1, selected: D.rows[0].slug };
 
   // Hash routes make each screenshot a real, reproducible view:
-  // #farm = farm-filtered board, #detail-<slug> = that protocol's detail.
+  // #farm = FARM-kondisional board, #detail-<slug> = that protocol's detail.
   var hash = window.location.hash.replace(/^#/, '');
-  if (hash === 'farm') state.verdict = 'FARM';
+  if (hash === 'farm') state.verdict = 'FARM-kondisional';
   if (hash.indexOf('detail-') === 0) {
     var want = hash.slice(7);
     if (D.rows.some(function (r) { return r.slug === want; })) state.selected = want;
@@ -50,26 +58,34 @@
     return s + Math.round(n);
   }
   function pct(n) { return n == null ? 'n/a' : (n > 0 ? '+' : '') + n.toFixed(1) + '%'; }
+  function spct(n) { return n == null ? 'n/a' : n.toFixed(4) + '%'; }
   function age(d) { return d == null ? 'unknown' : d >= 365 ? (d / 365.25).toFixed(1) + 'y' : d + 'd'; }
+  function badgeClass(v) { return 'badge ' + v.toLowerCase().replace(/[^a-z]+/g, '-'); }
 
   function header() {
-    var m = D.model, k = D.kpis, a = D.accounting;
+    var m = D.model, k = D.kpis, a = D.accounting, vc = k.verdictCounts;
     var kpis = [
       [k.watchlistCovered + '/' + D.meta.watchlistSize, 'watchlist covered'],
-      [String(k.boardRows), 'board rows ranked'],
+      [String(k.boardRows), 'board rows ranked (' + k.estimatedRows + ' estimated)'],
+      [vc['FARM-kondisional'] + ' FARM-kond/' + vc['WATCH'] + ' WATCH',
+        vc['SKIP'] + ' SKIP / ' + vc['MUSTAHIL'] + ' MUSTAHIL / ' +
+        vc['SKIP-beralasan'] + ' SKIP-beralasan = 198'],
       ['x' + m.looMedianMiss, 'LOO median miss (' + m.peers + ' live peers)'],
-      ['x' + m.locoMedianMiss, 'leave-one-category-out miss'],
-      [m.conformalCoverage + '%', 'conformal 50% interval coverage'],
-      [k.farmCount + ' FARM / ' + k.skipCount + ' SKIP', 'honest farm verdicts'],
+      [m.conformal.coveragePct + '%', 'jackknife+ 80% peer coverage (' +
+        m.conformal.coveredPeers + '/' + m.peers + ')'],
+      [m.loco.coveragePct + '%', 'leave-one-category-out coverage (' +
+        m.loco.coveredPeers + '/' + m.peers + ')'],
     ];
     return el('div', null,
       el('h1', null, 'Break-even ', el('span', { class: 'accent', text: 'Radar' }),
         ' — what share must you win?'),
       el('p', { class: 'sub', text:
-        'Pre-token protocols ranked by implied value from a log-log fit of market cap on TVL ' +
-        'over live peers. No launch-probability multiplier: the farm verdict is a break-even ' +
-        'share — the airdrop pool, as % of implied value, that repays a $5,000 farm after ' +
-        'fees, 5% carry and priced time. Snapshot ' + D.meta.asOf + ' (DefiLlama, sealed).' }),
+        'Pre-token protocols ranked by lower-bound FDV from a log-log fit of market cap on TVL ' +
+        'over live peers. Conditional break-even only — IF a token/airdrop happens, s_pool is the ' +
+        'share of the airdrop pool that repays farm cost C = fixed fee + carry (headline $5,000 ' +
+        'principal, 10% allocation). Principal is assumed recoverable in full and sits OUTSIDE C; ' +
+        'loss of principal, depeg, lockup and impermanent loss are not modelled. ' +
+        'Snapshot ' + D.meta.asOf + ' (DefiLlama, sealed).' }),
       el('div', { class: 'kpis' }, kpis.map(function (pair) {
         return el('div', { class: 'kpi' }, el('b', { text: pair[0] }), el('span', { text: pair[1] }));
       })),
@@ -79,7 +95,7 @@
           ' (wrapped/bridged/versioned/exchange)'),
         el('span', null, '+ ', el('b', { text: a.live + ' live non-CEX' })),
         el('span', null, '+ ', el('b', { text: a.liveCex + ' CEX' })),
-        el('span', { class: 'note', text: 'Full ledger: ledger-758.csv beside this page.' })));
+        el('span', { class: 'note', text: 'Exports beside this page: ledger-758.csv (all 198 rows machine-recomputable), canonical-gate.txt.' })));
   }
 
   function evidence() {
@@ -88,8 +104,16 @@
       return el('tr', null,
         el('td', { class: 'l', text: v.name }),
         el('td', { text: 'x' + v.looMedianMiss }),
-        el('td', { class: 'l', text: v.kept ? 'kept' : 'not kept (gain within noise)' }));
+        el('td', { class: 'l', text: v.kept ? 'kept' : 'tested, not kept' }));
     });
+    var flips = [1000, 5000, 25000].map(function (t) {
+      return '$' + t.toLocaleString('en-US') + ': ' + m.allocationFlips
+        .filter(function (f) { return f.ticket === t; })
+        .map(function (f) { return f.pair + ' flips ' + f.flips; }).join(', ');
+    }).join(' · ');
+    var fullFlips = m.cFullFlips.map(function (f) {
+      return '$' + f.ticket.toLocaleString('en-US') + ' flips ' + f.flips;
+    }).join(' · ');
     return el('div', { class: 'evidence' },
       el('div', { class: 'box' },
         el('h3', { text: 'Model evidence — every term held-out tested' }),
@@ -98,39 +122,44 @@
             el('th', { text: 'LOO median miss' }), el('th', { class: 'l', text: 'Decision' })),
           rows),
         el('p', { class: 'note', text:
-          'log(mcap) = ' + m.intercept + ' + ' + m.slope + ' x log(TVL), fit on ' + m.peers +
-          ' live peers (non-wrapped categories, mcap/TVL 0.01-10). Momentum, age and chain ' +
-          'count were each added and not kept: gains of at most x0.01 are within noise, ' +
-          'so the parsimonious size-only model stays.' })),
+          'log(mcap) = ' + m.intercept + ' + ' + m.slope + ' x log(TVL), pure OLS on ' + m.peers +
+          ' live peers (funnel 758 → 416 token-recorded → 128 priced → 94 not set aside → 83 after ' +
+          'mcap/TVL 0.01-10 truncation; without truncation n=' + m.truncationSensitivity.peersWithoutTruncation +
+          ', LOO miss x' + m.truncationSensitivity.looMedianMissWithout + '). Momentum and age worsen LOO miss; ' +
+          'chain count improves it slightly but is not kept — the pre-registered size-only model stays.' })),
       el('div', { class: 'box' },
         el('h3', { text: 'Uncertainty, stated plainly' }),
         el('p', { class: 'note', text:
-          'Each implied value carries a conformal 50% interval (x/' + m.conformalFactor +
-          ' to x' + m.conformalFactor + ') built from leave-one-out residuals; measured ' +
-          'coverage on those residuals is ' + m.conformalCoverage + '%. Rank ranges are ' +
-          'P10-P90 over ' + m.bootstrapRefits + ' bootstrap refits of the peer set. ' +
-          'Readiness (age, momentum, watchlist) is shown separately and never ' +
-          'multiplied into value.' }),
+          'FDV headline is the LOWER bound of a jackknife+ leave-one-out interval, nominal 80% ' +
+          'two-sided in log space (alpha_j=0.10, n=83: 8th value of the lower set, 76th of the ' +
+          'upper set), back-transformed multiplicatively and asymmetrically. The median is a ' +
+          'comparator only. Measured coverage on the 83 peers: ' + m.conformal.coveragePct + '%; ' +
+          'leave-one-category-out (full refit + recalibration, coverage on the left-out category ' +
+          'only) ' + m.loco.coveragePct + '%, LOCO median miss x' + m.loco.medianMiss + '.' }),
         el('p', { class: 'note', text:
-          'Farm scenario: $5,000 deposit, pool = 2% of implied value, competing farm ' +
-          'capital = 25% of TVL, 12 weeks, 5% carry, 3.5h priced at $15/h. ' +
-          'FARM needs net >= $75; MARGINAL net >= $25; everything else is SKIP.' })));
+          'Rank ranges are P10-P90 over ' + m.bootstrap.validIterations + ' valid NON-stratified ' +
+          'bootstrap iterations (mulberry32, seed 20261211, ' + m.bootstrap.singularDiscarded +
+          ' singular discarded): sensitivitas bootstrap, bukan jaminan cakupan — duplicates leave ' +
+          'an identical copy in train, LOO residuals shrink, intervals lean optimistic. ' +
+          'Verdict precedence: no FDV estimate = SKIP-beralasan; s_pool >100% MUSTAHIL; >0.1% SKIP; ' +
+          '0.01-0.1% WATCH (not FARM); <=0.01% FARM-kondisional. Allocation flips (denominator ' +
+          '198 board / ' + D.kpis.estimatedRows + ' estimated): ' + flips + '. ' +
+          'C_penuh flips at 10% allocation: ' + fullFlips + '.' })));
   }
 
   function filtered() {
     var rows = D.rows.filter(function (r) {
-      if (state.verdict !== 'all' && r.farm.verdict !== state.verdict) return false;
+      if (state.verdict !== 'all' && r.verdict !== state.verdict) return false;
       if (state.category !== 'all' && r.category !== state.category) return false;
       if (state.watchOnly && !r.watchlist) return false;
       if (state.q && (r.name + ' ' + r.slug + ' ' + r.category).toLowerCase()
         .indexOf(state.q.toLowerCase()) < 0) return false;
       return true;
     });
-    var key = { rank: 'rank', implied: 'implied', tvl: 'tvl',
-      net: null, be: null }[state.sort];
+    var key = { rank: 'rank', implied: 'implied', tvl: 'tvl', sp: 'sPoolPct' }[state.sort];
     rows.sort(function (a, b) {
-      var va = key ? a[key] : state.sort === 'net' ? a.farm.netUsd : a.farm.breakEvenPoolPct;
-      var vb = key ? b[key] : state.sort === 'net' ? b.farm.netUsd : b.farm.breakEvenPoolPct;
+      var va = a[key] == null ? Infinity : a[key];
+      var vb = b[key] == null ? Infinity : b[key];
       return (va - vb) * state.dir || a.rank - b.rank;
     });
     return rows;
@@ -147,7 +176,7 @@
       el('input', { placeholder: 'Search name, slug, category', value: state.q,
         oninput: function (e) { state.q = e.target.value; rerender(true); } }),
       el('select', { onchange: function (e) { state.verdict = e.target.value; rerender(); } },
-        ['all', 'FARM', 'MARGINAL', 'SKIP'].map(function (v) {
+        ['all', 'FARM-kondisional', 'WATCH', 'SKIP', 'MUSTAHIL', 'SKIP-beralasan'].map(function (v) {
           return el('option', { value: v, selected: state.verdict === v ? 'selected' : null,
             text: v === 'all' ? 'All verdicts' : v });
         })),
@@ -167,15 +196,15 @@
       return el('th', { class: cls || '', text: label + (state.sort === sort ? (state.dir > 0 ? ' ^' : ' v') : ''),
         onclick: function () {
           if (state.sort === sort) state.dir *= -1;
-          else { state.sort = sort; state.dir = sort === 'rank' || sort === 'be' ? 1 : -1; }
+          else { state.sort = sort; state.dir = sort === 'rank' || sort === 'sp' ? 1 : -1; }
           rerender();
         } });
     }
     var head = el('tr', null,
       th('#', 'rank'), th('Protocol', 'rank', 'l'), th('Category', 'rank', 'l'),
       th('TVL', 'tvl'), th('7d', 'rank'), th('Age', 'rank'),
-      th('Implied value', 'implied'), th('Rank range', 'rank'),
-      th('Break-even pool', 'be'), th('Net', 'net'), th('Verdict', 'net'));
+      th('FDV lower', 'implied'),
+      th('Rank range', 'rank'), th('s_pool $5k/10%', 'sp'), th('Verdict', 'sp'));
     var body = rows.map(function (r) {
       return el('tr', { class: r.slug === state.selected ? 'selected' : '',
         onclick: function () { state.selected = r.slug; rerender(); } },
@@ -186,16 +215,15 @@
         el('td', { text: usd(r.tvl) }),
         el('td', { class: r.change7d >= 0 ? 'pos' : 'neg', text: pct(r.change7d) }),
         el('td', { text: age(r.ageDays) }),
-        el('td', { text: usd(r.implied) }),
-        el('td', { text: r.rankLo + '-' + r.rankHi }),
-        el('td', { text: r.farm.breakEvenPoolPct + '%' }),
-        el('td', { class: r.farm.netUsd >= 0 ? 'pos' : 'neg', text: usd(r.farm.netUsd) }),
-        el('td', null, el('span', {
-          class: 'badge ' + r.farm.verdict.toLowerCase(), text: r.farm.verdict })));
+        el('td', { text: usd(r.fdvLo) }),
+        el('td', { text: r.rankLo == null ? 'n/a' : r.rankLo + '-' + r.rankHi }),
+        el('td', { text: spct(r.sPoolPct) }),
+        el('td', null, el('span', { class: badgeClass(r.verdict), text: r.verdict.replace('FARM-kondisional','FARM-kond.') })));
     });
     return el('div', null,
       el('p', { class: 'note', text: 'Showing ' + rows.length + ' of ' + D.rows.length +
-        ' board rows. Click a row for its detail and farm plan; click a header to sort.' }),
+        ' board rows. Board rank is by lower-bound FDV; s_pool rank range is the bootstrap ' +
+        'sensitivity of the headline s_pool rank. Click a row for detail; click a header to sort.' }),
       el('table', null, head, body));
   }
 
@@ -217,29 +245,51 @@
 
   function detail() {
     var r = D.rows.find(function (x) { return x.slug === state.selected; }) || D.rows[0];
-    var f = r.farm;
     function pair(k, v) { return [el('dt', { text: k }), el('dd', { text: v })]; }
     var dl = el('dl', null,
-      pair('Rank', '#' + r.rank + '  (bootstrap ' + r.rankLo + '-' + r.rankHi + ')'),
-      pair('Implied value', usd(r.implied)),
-      pair('Conformal 50% interval', usd(r.impliedLo) + ' - ' + usd(r.impliedHi)),
+      pair('Board rank (FDV lower)', '#' + r.rank),
+      pair('s_pool rank sensitivity', r.rankLo == null ? 'n/a (no estimate)' :
+        r.rankLo + '-' + r.rankHi + ' (bootstrap, bukan jaminan cakupan)'),
+      pair('FDV lower (headline)', usd(r.fdvLo)),
+      pair('FDV median (comparator)', usd(r.fdvMedian)),
+      pair('FDV upper (jackknife+ 80%)', usd(r.fdvHi)),
       pair('TVL', usd(r.tvl) + '  (' + pct(r.change7d) + ' / 7d)'),
       pair('Age tracked', age(r.ageDays)),
       pair('Chains', r.chains.slice(0, 4).join(', ') + (r.chains.length > 4 ? ' +' + (r.chains.length - 4) : '')),
-      pair('Break-even pool', f.breakEvenPoolPct + '% of implied'),
-      pair('Expected reward', usd(f.expectedUsd)),
-      pair('All-in cost', usd(f.costUsd) + ' (fees ' + usd(f.feeUsd) + ', carry ' +
-        usd(f.carryUsd) + ', time ' + usd(f.timeUsd) + ')'),
-      pair('Net / net per hour', usd(f.netUsd) + ' / ' + usd(f.netPerHour)));
+      pair('First listed chain', r.chains[0] || 'n/a'));
+    var scenHead = el('tr', null,
+      el('th', { class: 'l', text: 'Principal' }), el('th', { text: 'C' }),
+      el('th', { text: 's_pool 5%' }), el('th', { text: 's_pool 10%' }),
+      el('th', { text: 's_pool 20%' }), el('th', { text: 'Verdict 10%' }),
+      el('th', { text: 'C_penuh' }), el('th', { text: 's_penuh' }));
+    var scenBody = r.scenarios.map(function (sc) {
+      return el('tr', null,
+        el('td', { class: 'l', text: usd(sc.ticket) }),
+        el('td', { text: usd(sc.c) }),
+        el('td', { text: spct(sc.byAlloc[0].sPoolPct) }),
+        el('td', { text: spct(sc.byAlloc[1].sPoolPct) }),
+        el('td', { text: spct(sc.byAlloc[2].sPoolPct) }),
+        el('td', null, el('span', { class: badgeClass(sc.byAlloc[1].verdict),
+          text: sc.byAlloc[1].verdict.replace('FARM-kondisional','FARM-kond.') })),
+        el('td', { text: usd(sc.cFull) }),
+        el('td', { text: spct(sc.sPoolFullPct) + ' ' + sc.verdictFull.replace('FARM-kondisional','FARM-kond.') }));
+    });
     return el('aside', { class: 'detail' },
       el('h2', { text: r.name }),
       el('div', { class: 'meta', text: r.category + ' - ' + r.slug +
         (r.watchlist ? ' - watchlist' : '') }),
-      el('span', { class: 'badge ' + f.verdict.toLowerCase(), text: f.verdict }),
+      el('span', { class: badgeClass(r.verdict), text: r.verdict + ' (headline $5,000 / 10%)' }),
       el('div', { class: 'note', text: 'Readiness ' + r.readiness + '/100 (age, momentum, watchlist; not in value)' }),
       el('div', { class: 'bar' }, el('i', { style: 'width:' + r.readiness + '%' })),
       dl,
-      el('h3', { text: 'Farm plan — $5,000 on ' + f.chain }),
+      el('h3', { text: 'Break-even scenarios — principal recoverable, outside C' }),
+      el('p', { class: 'note', text:
+        'C = fixed fee $25 + carry (5% APR, 12 weeks), same fee/carry coefficients at every ticket. ' +
+        'Principal is assumed recoverable in full and is NOT in C; loss of principal, depeg, ' +
+        'lockup and impermanent loss are not modelled. C_penuh (dollars) = principal + fee + ' +
+        'carry; s_pool_penuh (percent) is derived from C_penuh at 10% allocation.' }),
+      el('table', { class: 'scen' }, scenHead, scenBody),
+      el('h3', { text: 'Farm plan — headline $5,000 on ' + (r.chains[0] || 'its home chain') }),
       el('ol', null, r.steps.map(function (s) { return el('li', { text: s }); })));
   }
 
@@ -256,9 +306,9 @@
       app.appendChild(el('div', { class: 'layout' }, boardTable(render), detail()));
     }
     app.appendChild(el('footer', { text:
-      'Break-even Radar: implied value is this entry\'s claim from the sealed DefiLlama ' +
-      'snapshot, not a prediction that a token will launch. A protocol records no token ' +
-      'in the snapshot; that is not proof it has none.' }));
+      'Break-even Radar: break-even IF a token/airdrop happens — not an expected value, not a ' +
+      'launch probability, not an unconditional farm recommendation. Eligibility probability is ' +
+      'not modelled. A protocol records no token in the sealed snapshot; that is not proof it has none.' }));
     app.setAttribute('aria-busy', 'false');
     if (keepFocus) {
       var input = app.querySelector('input');
